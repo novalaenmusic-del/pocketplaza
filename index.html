@@ -1,0 +1,272 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Pocket Plaza</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#2b1238;color:#fff;font:bold 14px Verdana,sans-serif;user-select:none}
+  body{display:flex;flex-direction:column}
+  #top,#bottom{flex:1;min-height:0}
+  .top #bottom,.bottom #top{display:none}
+  #top{display:flex;align-items:center;justify-content:center;position:relative;background:#000}
+  canvas#c{width:100%;height:100%;object-fit:contain}
+  #title{position:absolute;top:6px;left:8px;background:#0008;padding:4px 10px;border-radius:8px}
+  #bottom{display:flex;flex-direction:column;background:linear-gradient(160deg,#5b2456,#e0663a)}
+  #tabs{display:flex;gap:6px;padding:8px}
+  #tabs button{flex:1;padding:10px 2px}
+  #panel{flex:1;overflow:auto;padding:0 8px}
+  .row{display:flex;gap:8px;overflow-x:auto;padding:6px 3px;flex-wrap:wrap;justify-content:center}
+  button{font:bold 13px Verdana,sans-serif;color:#4a1840;background:#fff1dc;border:3px solid transparent;border-radius:6px 18px;padding:10px 12px}
+  button.on{background:#ffd166}
+  button.cur{border-color:#2ee6c5;box-shadow:0 0 10px #2ee6c5;transform:scale(1.08)}
+  button canvas{display:block;width:52px;height:66px}
+  #hint{font-size:10px;text-align:center;padding:4px;opacity:.8}
+</style>
+<div id="top"><canvas id="c" width="427" height="240"></canvas><div id="title">Pocket Plaza</div></div>
+<div id="bottom"><div id="tabs"></div><div id="panel"></div><div id="hint">D-pad: move &nbsp; A: choose &nbsp; L1/R1: change menu</div></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const role = new URLSearchParams(location.search).get('screen') || 'both';
+document.body.className = role;
+const isTop = role !== 'bottom', isBottom = role !== 'top';
+
+const SKIN = ['#ffe0c2', '#f1c27d', '#d99a63', '#a86b3c', '#6b4226'];
+const HAIRC = ['#2b1d14', '#7a4a21', '#e8c15a', '#c4432b', '#5a3fd0', '#1aa6a0'];
+const CLOTH = ['#e8435a', '#ff9f1c', '#ffd93d', '#3bb273', '#2e86de', '#8e5bd9', '#444a5a', '#f4f4f8'];
+const PHRASES = ['Hi!', 'Bye!', 'Follow me!', 'Cool outfit!', 'Want to play?', 'Yes!', 'No thanks', 'LOL', 'Good game!'];
+const OPTIONS = { skin: ['Skin', 5], hair: ['Hair style', 4], hairColor: ['Hair color', 6], top: ['Tops', 8], bottom: ['Bottoms', 8], hat: ['Hats', 4] };
+const ROOMS = { plaza: ['#9fe3ff', '#7ccf6b'], beach: ['#8fd8ff', '#f4d58a'], arcade: ['#2a1650', '#4b3a8c'] };
+
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem('look')) || {}; } catch {}
+// state lives on the top screen; the menu screen receives copies of it
+let state = { name: '', room: 'plaza', count: 0, music: true,
+  look: Object.assign({ skin: 1, hair: 0, hairColor: 1, top: 4, bottom: 6, hat: 0 }, saved) };
+
+// ---- messages between the two screens ----
+function toTop(msg) { role === 'bottom' ? Native.relay(JSON.stringify(msg)) : onCommand(msg); }
+function publish() {
+  if (role === 'top') Native.relay(JSON.stringify({ type: 'state', state }));
+  else if (isBottom) render();
+}
+window.receive = (text) => {
+  const m = JSON.parse(text);
+  if (m.type === 'state') { state = m.state; render(); }
+  else if (m.type === 'key') press(m.key);
+  else onCommand(m);
+};
+
+// ---- game and network (top screen) ----
+const ctx = $('c').getContext('2d');
+let me = null, people = [], es = null;
+const shown = new Map(), bubbles = new Map();
+
+const post = (path, data = {}) => fetch(path, { method: 'POST', body: JSON.stringify({ token: me && me.token, ...data }) })
+  .then((r) => { if (r.status === 404) join(); })
+  .catch(() => { $('title').textContent = 'Reconnecting...'; });
+
+async function join() {
+  if (es) es.close();
+  try {
+    me = await (await fetch('/join', { method: 'POST', body: JSON.stringify({ look: state.look }) })).json();
+  } catch { return setTimeout(join, 3000); }
+  state.name = me.name;
+  state.room = 'plaza';
+  publish();
+  es = new EventSource('/events?token=' + me.token);
+  es.onopen = () => { $('title').textContent = me.name; };
+  es.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'roster') { people = m.players; state.count = people.length; publish(); }
+    else bubbles.set(m.id, { text: PHRASES[m.phrase], until: Date.now() + 3500 });
+  };
+  es.onerror = () => { if (es.readyState === 2) setTimeout(join, 3000); };
+}
+
+function onCommand(m) {
+  if (m.type === 'look') {
+    state.look[m.key] = m.value;
+    try { localStorage.setItem('look', JSON.stringify(state.look)); } catch {}
+    post('/look', { look: state.look });
+  } else if (m.type === 'room') {
+    state.room = m.room;
+    people = [];
+    post('/room', { room: m.room });
+  } else if (m.type === 'say') post('/say', { phrase: m.phrase });
+  else if (m.type === 'music') { state.music = !state.music; music(); }
+  publish();
+}
+
+// ---- original music loop, generated in code ----
+let audio = null, step = 0, timer = null;
+const MELODY = [72, 0, 76, 79, 81, 0, 79, 76, 74, 0, 77, 81, 79, 0, 74, 0, 72, 76, 0, 79, 84, 0, 83, 79, 77, 0, 76, 74, 72, 0, 0, 0];
+const BASS = [48, 53, 55, 48];
+function tone(note, len, type, volume) {
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type;
+  o.frequency.value = 440 * 2 ** ((note - 69) / 12);
+  g.gain.setValueAtTime(volume, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + len);
+  o.connect(g).connect(audio.destination);
+  o.start(t);
+  o.stop(t + len);
+}
+function music() {
+  clearInterval(timer);
+  if (!isTop || !state.music) return;
+  audio = audio || new AudioContext();
+  audio.resume();
+  timer = setInterval(() => {
+    const i = step++ % MELODY.length;
+    if (MELODY[i]) tone(MELODY[i], 0.3, 'triangle', 0.09);
+    if (i % 2 === 0) tone(BASS[Math.floor(i / 8)] + (i % 4 ? 7 : 0), 0.25, 'sine', 0.12);
+  }, 230);
+}
+window.pauseSound = () => { clearInterval(timer); if (audio) audio.suspend(); };
+window.resumeSound = () => music();
+
+// ---- drawing ----
+function box(c, x, y, w, h, color, r = 3) {
+  c.fillStyle = color;
+  c.beginPath();
+  c.roundRect(x, y, w, h, r);
+  c.fill();
+}
+function avatar(c, x, y, l) {
+  box(c, x - 11, y - 3, 22, 6, '#0003');
+  box(c, x - 8, y - 16, 7, 16, CLOTH[l.bottom]);
+  box(c, x + 1, y - 16, 7, 16, CLOTH[l.bottom]);
+  box(c, x - 14, y - 32, 5, 14, SKIN[l.skin]);
+  box(c, x + 9, y - 32, 5, 14, SKIN[l.skin]);
+  box(c, x - 10, y - 34, 20, 20, CLOTH[l.top], 5);
+  const hair = HAIRC[l.hairColor];
+  if (l.hair === 1) box(c, x - 15, y - 62, 30, 34, hair, 12);
+  box(c, x - 13, y - 60, 26, 27, SKIN[l.skin], 11);
+  if (l.hair !== 3) box(c, x - 13, y - 62, 26, 10, hair, 6);
+  if (l.hair === 2) for (let i = -10; i <= 6; i += 8) box(c, x + i, y - 69, 6, 10, hair, 2);
+  box(c, x - 7, y - 48, 4, 6, '#222', 2);
+  box(c, x + 3, y - 48, 4, 6, '#222', 2);
+  box(c, x - 4, y - 39, 8, 2, '#9b3b3b', 1);
+  if (l.hat === 1) { box(c, x - 13, y - 65, 26, 10, '#e8435a', 6); box(c, x, y - 57, 19, 4, '#e8435a'); }
+  if (l.hat === 2) { box(c, x - 17, y - 58, 34, 4, '#444a5a'); box(c, x - 10, y - 74, 20, 17, '#444a5a'); }
+  if (l.hat === 3) for (let i = -12; i <= 6; i += 9) box(c, x + i, y - 70, 6, 12, '#ffd93d', 1);
+}
+function label(text, x, y, bg, fg) {
+  ctx.font = 'bold 9px Verdana';
+  const w = ctx.measureText(text).width + 8;
+  box(ctx, x - w / 2, y - 9, w, 13, bg, 5);
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.fillText(text, x, y + 1);
+}
+const OFF = 53; // the room is 320 wide, centered on a 427 wide screen
+function draw() {
+  const [sky, ground] = ROOMS[state.room];
+  box(ctx, 0, 0, 427, 240, sky, 0);
+  box(ctx, 0, 90, 427, 150, ground, 0);
+  if (state.room === 'plaza') { box(ctx, 183, 62, 60, 30, '#cfd6e6'); box(ctx, 205, 36, 16, 30, '#cfd6e6'); box(ctx, 195, 26, 36, 14, '#6fc7ff', 7); }
+  if (state.room === 'beach') { box(ctx, 0, 72, 427, 20, '#2e86de', 0); box(ctx, 350, 20, 34, 34, '#ffd93d', 17); }
+  if (state.room === 'arcade') for (let i = 30; i < 400; i += 75) { box(ctx, i, 40, 34, 52, '#e8435a'); box(ctx, i + 5, 48, 24, 18, '#7dffe3'); }
+  for (const p of [...people].sort((a, b) => a.y - b.y)) {
+    const s = shown.get(p.id) || { x: p.x, y: p.y };
+    s.x += (p.x - s.x) * 0.12;
+    s.y += (p.y - s.y) * 0.12;
+    shown.set(p.id, s);
+    avatar(ctx, s.x + OFF, s.y, p.look);
+    label(p.name, s.x + OFF, s.y + 11, '#0008', '#fff');
+    const b = bubbles.get(p.id);
+    if (b && b.until > Date.now()) label(b.text, s.x + OFF, s.y - 78, '#fff', '#222');
+  }
+  requestAnimationFrame(draw);
+}
+$('c').onclick = (e) => {
+  const r = $('c').getBoundingClientRect();
+  const scale = Math.min(r.width / 427, r.height / 240);
+  post('/move', { x: (e.clientX - r.left - (r.width - 427 * scale) / 2) / scale - OFF,
+                  y: (e.clientY - r.top - (r.height - 240 * scale) / 2) / scale });
+};
+
+// ---- menus (bottom screen) ----
+const TABS = ['Closet', 'Chat', 'Places', 'My Stuff'];
+let tab = 0, cat = 'top', row = 0, col = 0, rows = [];
+const scrollSound = new Audio('/bouah.wav');
+function bouah() { scrollSound.currentTime = 0; scrollSound.play().catch(() => {}); }
+
+function items() {
+  if (tab === 0) return [
+    Object.entries(OPTIONS).map(([key, [name]]) => ({ text: name, on: key === cat, run: () => { cat = key; render(); } })),
+    Array.from({ length: OPTIONS[cat][1] }, (_, i) => ({ preview: { ...state.look, [cat]: i }, on: state.look[cat] === i,
+      run: () => toTop({ type: 'look', key: cat, value: i }) })),
+  ];
+  if (tab === 1) return [0, 3, 6].map((start) => PHRASES.slice(start, start + 3)
+    .map((text, i) => ({ text, run: () => toTop({ type: 'say', phrase: start + i }) })));
+  if (tab === 2) return [Object.keys(ROOMS).map((r) => ({ text: r[0].toUpperCase() + r.slice(1), on: state.room === r,
+    run: () => toTop({ type: 'room', room: r }) }))];
+  return [[{ text: 'Music: ' + (state.music ? 'On' : 'Off'), run: () => toTop({ type: 'music' }) }]];
+}
+function makeButton(text, cls, fn) {
+  const b = document.createElement('button');
+  b.textContent = text || '';
+  b.className = cls;
+  b.onclick = fn;
+  return b;
+}
+function render() {
+  if (!isBottom) return;
+  $('tabs').replaceChildren(...TABS.map((t, i) => makeButton(t, i === tab ? 'on' : '', () => setTab(i))));
+  rows = items();
+  row = Math.min(row, rows.length - 1);
+  col = Math.min(col, rows[row].length - 1);
+  $('panel').replaceChildren(...rows.map((list, r) => {
+    const div = document.createElement('div');
+    div.className = 'row';
+    list.forEach((item, c) => {
+      const b = makeButton(item.text, (item.on ? 'on ' : '') + (r === row && c === col ? 'cur' : ''), () => {
+        if (r !== row || c !== col) bouah();
+        row = r; col = c; item.run(); render();
+      });
+      if (item.preview) {
+        const cv = document.createElement('canvas');
+        cv.width = 40; cv.height = 80;
+        avatar(cv.getContext('2d'), 20, 76, item.preview);
+        cv.style.height = '80px'; cv.style.width = '40px';
+        b.append(cv);
+      }
+      div.append(b);
+    });
+    return div;
+  }));
+  if (tab === 3) {
+    const p = document.createElement('p');
+    p.style.textAlign = 'center';
+    p.textContent = `${state.name || 'Connecting...'} | Players here: ${state.count}`;
+    $('panel').prepend(p);
+  }
+}
+function setTab(i) { tab = (i + TABS.length) % TABS.length; row = 0; col = 0; bouah(); render(); }
+function press(key) {
+  if (!isBottom) return;
+  if (key === 'L1') return setTab(tab - 1);
+  if (key === 'R1') return setTab(tab + 1);
+  if (key === 'A') { rows[row][col].run(); return render(); }
+  const before = row + ',' + col;
+  if (key === 'Left') col = (col - 1 + rows[row].length) % rows[row].length;
+  if (key === 'Right') col = (col + 1) % rows[row].length;
+  if (key === 'Up') row = Math.max(0, row - 1);
+  if (key === 'Down') row = Math.min(rows.length - 1, row + 1);
+  if (key === 'B') row = 0;
+  col = Math.min(col, rows[row].length - 1);
+  if (before !== row + ',' + col) bouah();
+  render();
+}
+const KEYS = { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Enter: 'A', Escape: 'B', q: 'L1', e: 'R1' };
+addEventListener('keydown', (ev) => { if (KEYS[ev.key]) { ev.preventDefault(); press(KEYS[ev.key]); } });
+
+if (isTop) {
+  join();
+  draw();
+  music();
+  addEventListener('pointerdown', () => audio && audio.resume()); // browsers wait for a tap
+}
+render();
+if (role === 'bottom') toTop({ type: 'hello' });
+</script>
